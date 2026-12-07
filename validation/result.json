@@ -1,0 +1,14 @@
+{
+  "sdk_version": "0.6.8",
+  "sdk_runtime_commit": "11451d4a83c8dcf6731010b63157872a2f82c366",
+  "stock_wallet_source_sha256": "b13d16fec6bed5e0043595d9b48a2069dde47e9e00fd52f4bb1bd64a8fbad317",
+  "acab_file_sha256": "768a902062ab2d10efc93eba451bf001e47050f92104781e109c64c52d2dfa85",
+  "acab_abi_hash": "c8db8f9038cd9a5047f79c32f9f27950d18072163c11b8fe4bd6632e9f49cc50",
+  "sdk_builder_sha256": "1c3e5d43ca3bf636fa18ac29d2111950ed7fd1806ba7269599ff1ad48294cb43",
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "abi_cli_examples_passed": 3,
+  "stock_wallet_differential_cases_passed": 189,
+  "live_network": false,
+  "signed_anything": false,
+  "key_files_used": false
+}
