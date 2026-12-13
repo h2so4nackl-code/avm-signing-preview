@@ -8,6 +8,7 @@ import stat
 import sys
 from pathlib import Path
 
+VERSION = "1.21.0"
 PROFILE = "avm-sdk-0.6.8-stock-wallet"
 SCHEMA = "avm-signing-draft/v1"
 LIMIT = 65536    # Review-tool cap, not a network limit.
@@ -179,8 +180,91 @@ def decode_draft(data):
     return result
 
 
+def method_field(value):
+    if not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-f]{16}", value, re.ASCII):
+        raise Invalid("expected method ID in canonical form")
+    return value
+
+
+def check_intent(result, raw_expected):
+    expected = json.loads(raw_expected.decode("utf-8"), object_pairs_hook=pairs, parse_constant=no_constant)
+    exact_fields(expected, ["schema", "profile", "network_id", "wallet_destination", "method_id",
+                            "outer_reserve", "nonce", "created_at", "expire_at", "forward"])
+    if expected["schema"] != "avm-signing-intent/v1" or expected["profile"] != PROFILE:
+        raise Unknown("unknown expected-intent schema or wallet profile")
+    header = result["draft_header"]
+    network = decode_hex(expected["network_id"], 32).hex()
+    if network == "00" * 32:
+        raise Invalid("expected network_id must be nonzero")
+    method = method_field(expected["method_id"])
+    if method not in (SEND, RECEIVE):
+        raise Unknown("expected method has no supported pre-signing body decoder")
+    created = uint_string(expected["created_at"], 32)
+    expire = uint_string(expected["expire_at"], 32)
+    if int(expire) <= int(created):
+        raise Invalid("expected expiration must follow creation")
+    checks = [
+        ("network_id", network, header["network_id_claim"]),
+        ("wallet_destination", address_field(expected["wallet_destination"]), header["wallet_destination"]),
+        ("method_id", method, result["method_id"]),
+        ("outer_reserve", uint_string(expected["outer_reserve"], 128),
+         header["execution_reserve_shell_base_units"]),
+        ("nonce", uint_string(expected["nonce"], 64), header["nonce"]),
+        ("created_at", created, header["created_at_unix_s"]),
+        ("expire_at", expire, header["expire_at_unix_s"]),
+    ]
+    forward, observed = expected["forward"], result["forward"]
+    if method == RECEIVE:
+        if forward is not None:
+            raise Invalid("wallet.receive expectation must have null forward")
+        if observed is not None:
+            checks.append(("forward.present", False, True))
+    else:
+        exact_fields(forward, ["destination", "method_id", "execution_reserve", "request_callback",
+                               "currencies", "payload_sha256"])
+        target = address_field(forward["destination"])
+        target_method = method_field(forward["method_id"])
+        reserve = uint_string(forward["execution_reserve"], 128)
+        callback = forward["request_callback"]
+        if type(callback) is not bool:
+            raise Invalid("expected callback flag must be a boolean")
+        payload_hash = decode_hex(forward["payload_sha256"], 32).hex()
+        rows = forward["currencies"]
+        if not isinstance(rows, list) or len(rows) > 255:
+            raise Invalid("invalid expected currency list")
+        amounts = {}
+        for row in rows:
+            exact_fields(row, ["ecc_id", "base_units"])
+            ecc = row["ecc_id"]
+            if type(ecc) is not int or not 0 <= ecc < 2**32 or ecc in amounts:
+                raise Invalid("invalid or duplicate expected ECC ID")
+            amounts[ecc] = uint_string(row["base_units"], 128)
+        if observed is None:
+            checks.append(("forward.present", True, False))
+        else:
+            actual = {row["ecc_id"]: row["base_units"] for row in observed["currencies"]}
+            checks.extend([
+                ("forward.destination", target, observed["destination"]),
+                ("forward.method_id", target_method, observed["method_id"]),
+                ("forward.execution_reserve", reserve, observed["execution_reserve_shell_base_units"]),
+                ("forward.request_callback", callback, observed["request_callback"]),
+                ("forward.payload_sha256", payload_hash, observed["payload"]["sha256"]),
+            ])
+            for ecc in sorted(amounts.keys() | actual.keys()):
+                checks.append((f"forward.currencies.{ecc}", amounts.get(ecc), actual.get(ecc)))
+    differences = [{"field": field, "expected": want, "draft": got}
+                   for field, want, got in checks if want != got]
+    return {"status": "INTENT_MISMATCH" if differences else (
+                    "INTENT_FIELDS_MATCH_PARTIAL_PREVIEW" if result["status"] == "PARTIAL_DRAFT"
+                    else "INTENT_FIELDS_MATCH"),
+            "differences": differences,
+            "expected_file_sha256_not_signing_digest": digest(raw_expected),
+            "expected_file_provenance_verified": False}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=VERSION)
     mode = parser.add_subparsers(dest="mode", required=True)
     b = mode.add_parser("body", help="decode a raw ABI body; no outer message metadata")
     b.add_argument("--profile", required=True, choices=[PROFILE])
@@ -188,6 +272,9 @@ def main():
     b.add_argument("file")
     d = mode.add_parser("draft", help="decode the local, unsigned preview JSON format")
     d.add_argument("file")
+    c = mode.add_parser("check", help="compare a draft against separately prepared expected fields")
+    c.add_argument("file")
+    c.add_argument("--expect", required=True)
     args = parser.parse_args()
     base = {"profile": PROFILE, "provenance": PROVENANCE, "notice": NOTICE,
             "outer_message_verified": False}
@@ -197,6 +284,13 @@ def main():
             result["draft_header"] = None
         else:
             result = decode_draft(read_artifact(args.file, JSON_LIMIT))
+            if args.mode == "check":
+                if Path(args.file).samefile(args.expect):
+                    raise Invalid("draft and expectation must be separate files")
+                verification = check_intent(result, read_artifact(args.expect, LIMIT))
+                result["preview_status"] = result["status"]
+                result["status"] = verification["status"]
+                result["comparison"] = verification
     except Unknown as exc:
         print(json.dumps({**base, "status": "INCONCLUSIVE", "reason": str(exc)}))
         return 2
@@ -208,7 +302,10 @@ def main():
                           "reason": "unreadable file or invalid JSON"}))
         return 2
     print(json.dumps({**base, **result}, indent=2))
-    return 2 if result["status"].startswith("PARTIAL_") else 0
+    if result["status"] == "INTENT_MISMATCH":
+        return 1
+    return 2 if (result["status"].startswith("PARTIAL_") or
+                 result["status"] == "INTENT_FIELDS_MATCH_PARTIAL_PREVIEW") else 0
 
 
 if __name__ == "__main__":

@@ -1,3 +1,4 @@
+import hashlib
 import json
 import subprocess
 import sys
@@ -28,6 +29,81 @@ class Preview(unittest.TestCase):
         p = subprocess.run([sys.executable, str(ROOT / "preview.py"), *map(str, args)],
                            check=False, cwd=ROOT, capture_output=True, text=True)
         return p.returncode, json.loads(p.stdout)
+
+    def expectation(self):
+        return json.loads((F / "send-expected.json").read_bytes())
+
+    def check(self, expected, raw=DRAFT):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            a,b = root/"draft.json",root/"expect.json"
+            a.write_bytes(raw)
+            b.write_bytes(expected if isinstance(expected,bytes) else json.dumps(expected).encode())
+            return self.cli("check",a,"--expect",b)
+
+    def test_intent_match_normalizes_full_address_and_ecc_order(self):
+        expected = self.expectation()
+        expected["forward"]["currencies"].reverse()
+        expected["forward"]["destination"] = expected["forward"]["destination"].upper()
+        n,r = self.check(expected)
+        self.assertEqual((n,r["status"]),(0,"INTENT_FIELDS_MATCH"))
+        self.assertEqual(r["comparison"]["differences"],[])
+        self.assertEqual(r["provenance"],"NOT_AUTHENTICATED")
+        self.assertFalse(r["comparison"]["expected_file_provenance_verified"])
+
+    def test_intent_mismatch_exposes_route_and_currency_differences(self):
+        expected = self.expectation()
+        account = expected["forward"]["destination"].split(":")[1]
+        expected["forward"]["destination"] = "33"*32 + ":" + account
+        expected["forward"]["currencies"] = [{"ecc_id":1,"base_units":"999"},
+                                              {"ecc_id":3,"base_units":"1"}]
+        expected["forward"]["request_callback"] = False
+        expected["outer_reserve"] = "9001"
+        n,r = self.check(expected)
+        self.assertEqual((n,r["status"]),(1,"INTENT_MISMATCH"))
+        self.assertEqual([x["field"] for x in r["comparison"]["differences"]],
+            ["outer_reserve","forward.destination","forward.request_callback",
+             "forward.currencies.1","forward.currencies.2","forward.currencies.3"])
+
+    def test_opaque_digest_can_match_without_becoming_a_decoded_preview(self):
+        expected = self.expectation()
+        body = RAW[4:]+b"opaque"
+        raw = draft(body_hex=(len(body).to_bytes(4,"little")+body).hex())
+        expected["forward"]["payload_sha256"] = hashlib.sha256(b"opaque").hexdigest()
+        n,r = self.check(expected,raw)
+        self.assertEqual((n,r["status"]),(2,"INTENT_FIELDS_MATCH_PARTIAL_PREVIEW"))
+        self.assertEqual(r["comparison"]["differences"],[])
+        self.assertFalse(r["forward"]["payload"]["decoded"])
+
+    def test_receive_expectation_requires_no_forward_body(self):
+        expected = self.expectation()
+        expected.update(method_id=RECEIVE,forward=None)
+        n,r = self.check(expected,draft(method_id=RECEIVE,body_hex=""))
+        self.assertEqual((n,r["status"]),(0,"INTENT_FIELDS_MATCH"))
+        n,r = self.check(expected)
+        self.assertEqual((n,r["status"]),(1,"INTENT_MISMATCH"))
+        self.assertIn("forward.present",[x["field"] for x in r["comparison"]["differences"]])
+
+    def test_intent_rejects_duplicate_and_invalid_values(self):
+        n,r = self.check(b'{"schema":"x","schema":"y"}')
+        self.assertEqual((n,r["status"]),(2,"INVALID_INPUT"))
+        expected = self.expectation()
+        expected["forward"]["currencies"].append(expected["forward"]["currencies"][0])
+        n,r = self.check(expected)
+        self.assertEqual((n,r["status"]),(2,"INVALID_INPUT"))
+        self.assertIn("duplicate expected ECC ID",r["reason"])
+        expected = self.expectation()
+        expected["nonce"] = str(1 << 64)
+        self.assertEqual(self.check(expected)[0],2)
+
+    def test_same_file_and_unexpected_schema_not_accepted(self):
+        n,r = self.cli("check",F/"send.json","--expect",F/"send.json")
+        self.assertEqual((n,r["status"]),(2,"INVALID_INPUT"))
+        self.assertIn("separate files",r["reason"])
+        expected = self.expectation()
+        expected["profile"] = "different-profile"
+        n,r = self.check(expected)
+        self.assertEqual((n,r["status"]),(2,"INCONCLUSIVE"))
 
     def test_external_and_forwarded_targets_never_conflated(self):
         r = decode_draft(DRAFT)

@@ -1,6 +1,6 @@
-# AVM Signing Preview v0.1.0
+# AVM Signing Preview v1.21.0
 
-A dependency-free Python 3.10+ CLI to inspect the stock AVM SDK **0.6.8** wallet's ABI arguments **before signing**. It only opens the local preview input. It has no signer, key-file option, RPC, or submission path.
+A dependency-free Python 3.10+ CLI to inspect the stock AVM SDK **0.6.8** wallet's ABI arguments **before signing**. It only opens local preview inputs. It has no signer, key-file option, RPC, or submission path.
 
 ## Run
 
@@ -23,6 +23,34 @@ Inspect the external destination (`draft_header.wallet_destination`) separately 
 - `INVALID_INPUT`: malformed input (e.g. length, flag, duplicate keys or unsorted/duplicate currency IDs). Review-tool input cap: 64 KiB for the ABI body, not a network limit.
 
 Only the decoded statuses return exit 0. **Every printed result is marked `NOT_AUTHENTICATED`.** There is no authenticated link to what a signer actually signs, no check of deployed contract code, chain, balances, nonce freshness, expiration against wall-clock time, signature, delivery or execution. A successful parse does not establish that the node accepts the call. File and payload SHA-256 values are comparison aids, **not signing digests**. A malicious or buggy client can show one draft and submit different bytes. This CLI is not a wallet confirmation screen or an approval gate.
+
+## Compare a draft with independently prepared intent
+
+```sh
+python3 preview.py check fixtures/send.json --expect fixtures/send-expected.json
+python3 preview.py --version
+```
+
+Use the example expectation as a schema template; fill it from your own
+trusted record, not from the untrusted draft being checked. The comparison
+requires the full claimed network ID, outer wallet address and reserve,
+method ID, nonce and times. For `wallet.send`, it additionally checks the full
+recipient address, forwarded method/reserve, callback, exact currency set
+and amounts by numeric ECC ID, and the SHA-256 of the forward payload. A
+`wallet.receive` expectation has `"forward": null`. Use the SHA-256 of
+empty bytes when no forward payload is expected. All reserves and amounts
+use decimal strings of base units. This is a fixed local interchange format,
+not an SDK or signer format.
+
+- `INTENT_FIELDS_MATCH` (0): declared fields match the draft.
+- `INTENT_MISMATCH` (1): at least one field changed, was added, or was removed.
+- `INTENT_FIELDS_MATCH_PARTIAL_PREVIEW` (2): fields agree, but a payload or
+  unmapped ECC remains opaque. Bad input and unsupported methods also exit 2.
+
+Even a match cannot establish who supplied either file, recipient contract
+behavior, what bytes a signer sees, or approval to sign. A matching payload
+digest does not decode that payload. Treat both files and JSON output as
+local transaction details; no private key or signature belongs in them.
 
 ## Verify
 
