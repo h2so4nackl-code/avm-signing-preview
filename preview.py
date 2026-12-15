@@ -8,7 +8,7 @@ import stat
 import sys
 from pathlib import Path
 
-VERSION = "1.21.0"
+VERSION = "3.0.0"
 PROFILE = "avm-sdk-0.6.8-stock-wallet"
 SCHEMA = "avm-signing-draft/v1"
 LIMIT = 65536    # Review-tool cap, not a network limit.
@@ -262,6 +262,71 @@ def check_intent(result, raw_expected):
             "expected_file_provenance_verified": False}
 
 
+
+def compare_pair(draft, expected):
+    if Path(draft).samefile(expected):
+        raise Invalid("draft and expectation must be separate files")
+    result = decode_draft(read_artifact(draft, JSON_LIMIT))
+    verification = check_intent(result, read_artifact(expected, LIMIT))
+    result["preview_status"] = result["status"]
+    result["status"] = verification["status"]
+    result["comparison"] = verification
+    return result
+
+
+def batch_path(root, name):
+    if not isinstance(name, str) or not 1 <= len(name) <= 512 or not name.isprintable():
+        raise Invalid("invalid batch path")
+    path = Path(name)
+    if path.anchor or ".." in path.parts:
+        raise Invalid("batch paths must be relative to the manifest")
+    resolved = (root / path).resolve(strict=True)
+    if not resolved.is_relative_to(root):
+        raise Invalid("batch path leaves manifest directory")
+    return resolved
+
+
+def check_batch(manifest):
+    raw = read_artifact(manifest, LIMIT)
+    obj = json.loads(raw, object_pairs_hook=pairs, parse_constant=no_constant)
+    exact_fields(obj, {"schema", "checks"})
+    if obj["schema"] != "avm-signing-check-batch/v1" or type(obj["checks"]) is not list:
+        raise Invalid("unsupported batch schema")
+    if not 1 <= len(obj["checks"]) <= 32:
+        raise Invalid("batch requires 1–32 checks")
+    labels = set()
+    for entry in obj["checks"]:
+        exact_fields(entry, {"name", "draft", "expect"})
+        label = entry["name"]
+        if not isinstance(label, str) or not re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", label) or label in labels:
+            raise Invalid("batch requires unique safe check names")
+        labels.add(label)
+    root = Path(manifest).resolve(strict=True).parent
+    rows = []
+    for entry in obj["checks"]:
+        row = {"name": entry["name"]}
+        try:
+            draft = batch_path(root, entry["draft"])
+            expected = batch_path(root, entry["expect"])
+            result = compare_pair(draft, expected)
+            row.update(status=result["status"],
+                       changed_fields=[item["field"] for item in result["comparison"]["differences"]])
+        except Unknown:
+            row.update(status="INCONCLUSIVE", reason="unsupported preview input")
+        except (OSError, ValueError, RecursionError, RuntimeError):
+            row.update(status="INVALID_INPUT", reason="could not load or compare this pair")
+        rows.append(row)
+    states = [row["status"] for row in rows]
+    if any(state not in {"INTENT_FIELDS_MATCH", "INTENT_MISMATCH"} for state in states):
+        code, status = 2, "BATCH_INCONCLUSIVE"
+    elif "INTENT_MISMATCH" in states:
+        code, status = 1, "BATCH_INTENT_MISMATCH"
+    else:
+        code, status = 0, "BATCH_INTENT_FIELDS_MATCH"
+    return code, {"status": status, "checks": rows,
+                  "counts": {state: states.count(state) for state in sorted(set(states))}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=VERSION)
@@ -275,22 +340,23 @@ def main():
     c = mode.add_parser("check", help="compare a draft against separately prepared expected fields")
     c.add_argument("file")
     c.add_argument("--expect", required=True)
+    batch = mode.add_parser("check-batch", help="check 1–32 draft/expectation pairs offline")
+    batch.add_argument("manifest")
     args = parser.parse_args()
     base = {"profile": PROFILE, "provenance": PROVENANCE, "notice": NOTICE,
             "outer_message_verified": False}
     try:
+        if args.mode == "check-batch":
+            code, result = check_batch(args.manifest)
+            print(json.dumps({**base, **result}, indent=2))
+            return code
         if args.mode == "body":
             result = decode_body(args.method_id, read_artifact(args.file, LIMIT))
             result["draft_header"] = None
+        elif args.mode == "check":
+            result = compare_pair(args.file, args.expect)
         else:
             result = decode_draft(read_artifact(args.file, JSON_LIMIT))
-            if args.mode == "check":
-                if Path(args.file).samefile(args.expect):
-                    raise Invalid("draft and expectation must be separate files")
-                verification = check_intent(result, read_artifact(args.expect, LIMIT))
-                result["preview_status"] = result["status"]
-                result["status"] = verification["status"]
-                result["comparison"] = verification
     except Unknown as exc:
         print(json.dumps({**base, "status": "INCONCLUSIVE", "reason": str(exc)}))
         return 2

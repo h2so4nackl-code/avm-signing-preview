@@ -1,0 +1,10 @@
+{
+  "schema": "avm-signing-check-batch/v1",
+  "checks": [
+    {
+      "name": "synthetic-send",
+      "draft": "send.json",
+      "expect": "send-expected.json"
+    }
+  ]
+}

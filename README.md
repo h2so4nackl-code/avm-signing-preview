@@ -1,4 +1,4 @@
-# AVM Signing Preview v1.21.0
+# AVM Signing Preview v3.0.0
 
 A dependency-free Python 3.10+ CLI to inspect the stock AVM SDK **0.6.8** wallet's ABI arguments **before signing**. It only opens local preview inputs. It has no signer, key-file option, RPC, or submission path.
 
@@ -62,3 +62,18 @@ python3 validation/check_sdk.py --rustc /path/to/rustc --sdk /path/to/avm-sdk-li
 The optional SDK check needs a trusted, already installed SDK 0.6.8 bundle, a matching stock-wallet ACAB, and compatible Rust. It checks three fixtures against the official ABI CLI and compares 189 derived cases against the stock Rust wallet's actual `length_prefixed` and `send_intent` functions. It compiles the stock source in a temporary directory, does not execute calls on a node, and does not sign. See [the recorded result](validation/result.json). No SDK binaries or external credentials are in this archive.
 
 Pinned SDK 0.6.8 sources: [wallet implementation](https://github.com/gosh-sh/avm-sdk/blob/072352bac1c682505625d60ed6b92ce6618db63c/examples/wallet/src/lib.rs), [wallet ABI](https://github.com/gosh-sh/avm-sdk/blob/072352bac1c682505625d60ed6b92ce6618db63c/examples/wallet/avm-contract.toml), [network and ECC](https://github.com/gosh-sh/avm-sdk/blob/072352bac1c682505625d60ed6b92ce6618db63c/docs/network.md), [FUEL and fees](https://github.com/gosh-sh/avm-sdk/blob/072352bac1c682505625d60ed6b92ce6618db63c/docs/fuel-and-fees.md).
+
+## Review a queue of drafts (v3.0.0)
+
+    python3 preview.py check-batch fixtures/review-queue.json
+
+The v1 queue manifest holds 1–32 pairs. Give each pair a unique ASCII
+`name`, a `draft` and an independently prepared `expect` filename. Paths
+must be relative to and remain inside the manifest directory. Draft and
+expectation must be distinct files. The batch prints statuses and changed
+field names, not the compared values; use the existing single-pair command
+for full details. Nothing is signed, sent or authenticated.
+
+A complete match exits 0; a field mismatch exits 1; an unreadable,
+unsupported or partial pair exits 2 even if another pair mismatches.
+A bad pair does not hide the other results. The bundled fixture is synthetic.
