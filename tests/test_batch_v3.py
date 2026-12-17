@@ -17,10 +17,10 @@ class PreviewQueue(unittest.TestCase):
             (self.root / f).write_bytes((ROOT / "fixtures" / f).read_bytes())
         self.entry = dict(name="send", draft="send.json", expect="send-expected.json")
 
-    def run_queue(self, checks):
+    def run_queue(self, checks, *args):
         manifest = self.root / "queue.json"
         manifest.write_text(json.dumps({"schema": "avm-signing-check-batch/v1", "checks": checks}))
-        result = subprocess.run([sys.executable, str(ROOT / "preview.py"), "check-batch", str(manifest)],
+        result = subprocess.run([sys.executable, str(ROOT / "preview.py"), "check-batch", str(manifest), *args],
                                 capture_output=True, text=True, check=False)
         return result.returncode, json.loads(result.stdout)
 
@@ -50,3 +50,14 @@ class PreviewQueue(unittest.TestCase):
 
     def test_duplicate_name(self):
         self.assertEqual(self.run_queue([self.entry, self.entry])[0], 2)
+
+
+    def test_window_boundaries_and_redacted_queue_output(self):
+        for ts, state, exit_code in [(1796599999, "NOT_YET_VALID", 1),
+                                     (1796600000, "IN_WINDOW", 0), (1796600299, "IN_WINDOW", 0),
+                                     (1796600300, "EXPIRED", 1)]:
+            with self.subTest(timestamp=ts):
+                code, report = self.run_queue([self.entry], "--at-unix", str(ts))
+                self.assertEqual(code, exit_code)
+                self.assertEqual(report["checks"][0]["time_status"], state)
+                self.assertNotIn("reference_unix_s", report["checks"][0])

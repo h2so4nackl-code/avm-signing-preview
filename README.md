@@ -1,4 +1,4 @@
-# AVM Signing Preview v3.0.0
+# AVM Signing Preview v5.0.0
 
 A dependency-free Python 3.10+ CLI to inspect the stock AVM SDK **0.6.8** wallet's ABI arguments **before signing**. It only opens local preview inputs. It has no signer, key-file option, RPC, or submission path.
 
@@ -77,3 +77,8 @@ for full details. Nothing is signed, sent or authenticated.
 A complete match exits 0; a field mismatch exits 1; an unreadable,
 unsupported or partial pair exits 2 even if another pair mismatches.
 A bad pair does not hide the other results. The bundled fixture is synthetic.
+
+
+### Optional verification setting (v5.0.0)
+
+Pass `--at-unix <UTC Unix second>` to `check` or `check-batch` to compare the unsigned draft’s claimed window against an explicit reference: creation is inclusive and expiration exclusive. Expired and premature drafts fail an otherwise matching check. This does not verify time on chain, a signature, or execution.

@@ -8,7 +8,7 @@ import stat
 import sys
 from pathlib import Path
 
-VERSION = "3.0.0"
+VERSION = "5.0.0"
 PROFILE = "avm-sdk-0.6.8-stock-wallet"
 SCHEMA = "avm-signing-draft/v1"
 LIMIT = 65536    # Review-tool cap, not a network limit.
@@ -263,7 +263,7 @@ def check_intent(result, raw_expected):
 
 
 
-def compare_pair(draft, expected):
+def compare_pair(draft, expected, at_unix=None):
     if Path(draft).samefile(expected):
         raise Invalid("draft and expectation must be separate files")
     result = decode_draft(read_artifact(draft, JSON_LIMIT))
@@ -271,6 +271,13 @@ def compare_pair(draft, expected):
     result["preview_status"] = result["status"]
     result["status"] = verification["status"]
     result["comparison"] = verification
+    if at_unix is not None:
+        header = result["draft_header"]
+        created, expires = int(header["created_at_unix_s"]), int(header["expire_at_unix_s"])
+        status = "NOT_YET_VALID" if at_unix < created else "EXPIRED" if at_unix >= expires else "IN_WINDOW"
+        result["time_check"] = {"reference_unix_s": at_unix, "status": status}
+        if status != "IN_WINDOW" and result["status"] != "INTENT_MISMATCH":
+            result["status"] = "DRAFT_TIME_WINDOW_MISMATCH"
     return result
 
 
@@ -286,7 +293,7 @@ def batch_path(root, name):
     return resolved
 
 
-def check_batch(manifest):
+def check_batch(manifest, at_unix=None):
     raw = read_artifact(manifest, LIMIT)
     obj = json.loads(raw, object_pairs_hook=pairs, parse_constant=no_constant)
     exact_fields(obj, {"schema", "checks"})
@@ -308,18 +315,20 @@ def check_batch(manifest):
         try:
             draft = batch_path(root, entry["draft"])
             expected = batch_path(root, entry["expect"])
-            result = compare_pair(draft, expected)
+            result = compare_pair(draft, expected, at_unix)
             row.update(status=result["status"],
                        changed_fields=[item["field"] for item in result["comparison"]["differences"]])
+            if "time_check" in result:
+                row["time_status"] = result["time_check"]["status"]
         except Unknown:
             row.update(status="INCONCLUSIVE", reason="unsupported preview input")
         except (OSError, ValueError, RecursionError, RuntimeError):
             row.update(status="INVALID_INPUT", reason="could not load or compare this pair")
         rows.append(row)
     states = [row["status"] for row in rows]
-    if any(state not in {"INTENT_FIELDS_MATCH", "INTENT_MISMATCH"} for state in states):
+    if any(state not in {"INTENT_FIELDS_MATCH", "INTENT_MISMATCH", "DRAFT_TIME_WINDOW_MISMATCH"} for state in states):
         code, status = 2, "BATCH_INCONCLUSIVE"
-    elif "INTENT_MISMATCH" in states:
+    elif any(state in {"INTENT_MISMATCH", "DRAFT_TIME_WINDOW_MISMATCH"} for state in states):
         code, status = 1, "BATCH_INTENT_MISMATCH"
     else:
         code, status = 0, "BATCH_INTENT_FIELDS_MATCH"
@@ -342,19 +351,24 @@ def main():
     c.add_argument("--expect", required=True)
     batch = mode.add_parser("check-batch", help="check 1–32 draft/expectation pairs offline")
     batch.add_argument("manifest")
+    for subcommand in (c, batch):
+        subcommand.add_argument("--at-unix", type=int, help="check the claimed draft validity window at this UTC Unix second")
     args = parser.parse_args()
+    at_unix = getattr(args, "at_unix", None)
+    if at_unix is not None and not 0 <= at_unix < 2**32:
+        parser.error("--at-unix must be an unsigned 32-bit Unix timestamp")
     base = {"profile": PROFILE, "provenance": PROVENANCE, "notice": NOTICE,
             "outer_message_verified": False}
     try:
         if args.mode == "check-batch":
-            code, result = check_batch(args.manifest)
+            code, result = check_batch(args.manifest, at_unix)
             print(json.dumps({**base, **result}, indent=2))
             return code
         if args.mode == "body":
             result = decode_body(args.method_id, read_artifact(args.file, LIMIT))
             result["draft_header"] = None
         elif args.mode == "check":
-            result = compare_pair(args.file, args.expect)
+            result = compare_pair(args.file, args.expect, at_unix)
         else:
             result = decode_draft(read_artifact(args.file, JSON_LIMIT))
     except Unknown as exc:
@@ -368,7 +382,7 @@ def main():
                           "reason": "unreadable file or invalid JSON"}))
         return 2
     print(json.dumps({**base, **result}, indent=2))
-    if result["status"] == "INTENT_MISMATCH":
+    if result["status"] in {"INTENT_MISMATCH", "DRAFT_TIME_WINDOW_MISMATCH"}:
         return 1
     return 2 if (result["status"].startswith("PARTIAL_") or
                  result["status"] == "INTENT_FIELDS_MATCH_PARTIAL_PREVIEW") else 0
